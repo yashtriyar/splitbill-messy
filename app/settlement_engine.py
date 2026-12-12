@@ -1,46 +1,50 @@
-from decimal import Decimal
-
-from app.currency_utils import as_money, to_money
-
-
-def balances_for(expenses, members):
-    balances = {member: Decimal("0.00") for member in members}
-    for expense in expenses:
-        amount = to_money(expense["amount"])
-        participants = expense["participants"] or list(members)
-        whole_rupees = int(amount)
-        base, remainder = divmod(whole_rupees, len(participants))
-        balances[expense["payer"]] += amount
-        for index, person in enumerate(participants):
-            share = Decimal(base + (1 if index < remainder else 0))
-            balances[person] -= share
-    return balances
+from app.ledger import net_balances
+from app.models import transfer_payload
 
 
-def settle(expenses, members):
-    balances = balances_for(expenses, members)
-    debtors = sorted(
-        ((-amount, name) for name, amount in balances.items() if amount < 0),
-        key=lambda item: (-item[0], item[1]),
-    )
-    creditors = sorted(
-        ((amount, name) for name, amount in balances.items() if amount > 0)
-    )
+def _money(paise: int) -> str:
+    whole, cents = divmod(paise, 100)
+    return f"{whole}.{cents:02d}"
+
+
+def _by_group_order(
+    balances: dict[str, int], group: list[str], positive: bool
+) -> list[tuple[int, str]]:
+    rank = {name: index for index, name in enumerate(group)}
+    rows = []
+    for name, amount in balances.items():
+        if positive and amount > 0:
+            rows.append((amount, name))
+        elif not positive and amount < 0:
+            rows.append((-amount, name))
+    rows.sort(key=lambda item: rank.get(item[1], len(rank)))
+    return rows
+
+
+def settle(expenses: list[dict], members: list[str]) -> list[dict]:
+    balances = net_balances(expenses)
+    debtors = _by_group_order(balances, members, positive=False)
+    creditors = _by_group_order(balances, members, positive=True)
+    owed = [amount for amount, _name in debtors]
+    due = [amount for amount, _name in creditors]
     transfers = []
-    i = 0
-    j = 0
-    while i < len(debtors) and j < len(creditors):
-        owed, debtor = debtors[i]
-        due, creditor = creditors[j]
-        paid = min(owed, due)
-        rendered = as_money(paid)
-        transfers.append({"from": debtor, "to": creditor, "amount": rendered})
-        owed -= paid
-        due -= paid
-        debtors[i] = (owed, debtor)
-        creditors[j] = (due, creditor)
-        if owed <= 0:
-            i += 1
-        if due <= 0:
-            j += 1
+    debtor_index = 0
+    creditor_index = 0
+    while debtor_index < len(debtors) and creditor_index < len(creditors):
+        paid = min(owed[debtor_index], due[creditor_index])
+        if paid == 0:
+            break
+        transfers.append(
+            transfer_payload(
+                debtors[debtor_index][1],
+                creditors[creditor_index][1],
+                _money(paid),
+            )
+        )
+        owed[debtor_index] -= paid
+        due[creditor_index] -= paid
+        if owed[debtor_index] == 0:
+            debtor_index += 1
+        if due[creditor_index] == 0:
+            creditor_index += 1
     return transfers
