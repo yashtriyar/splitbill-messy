@@ -1,25 +1,30 @@
-from app.currency_utils import as_money, round_rupees
+from decimal import Decimal
+
+from app.currency_utils import as_money, to_money
 
 
 def balances_for(expenses, members):
-    balances = {member: 0.0 for member in members}
+    balances = {member: Decimal("0.00") for member in members}
     for expense in expenses:
-        amount = round_rupees(expense["amount"])
+        amount = to_money(expense["amount"])
         participants = expense["participants"] or list(members)
-        share = round(amount / len(participants), 2)
-        balances[expense["payer"]] = round(balances[expense["payer"]] + amount, 2)
-        for person in participants:
-            balances[person] = round(balances[person] - share, 2)
+        whole_rupees = int(amount)
+        base, remainder = divmod(whole_rupees, len(participants))
+        balances[expense["payer"]] += amount
+        for index, person in enumerate(participants):
+            share = Decimal(base + (1 if index < remainder else 0))
+            balances[person] -= share
     return balances
 
 
 def settle(expenses, members):
     balances = balances_for(expenses, members)
     debtors = sorted(
-        ((round(-amount, 2), name) for name, amount in balances.items() if amount < -0.001)
+        ((-amount, name) for name, amount in balances.items() if amount < 0),
+        key=lambda item: (-item[0], item[1]),
     )
     creditors = sorted(
-        ((round(amount, 2), name) for name, amount in balances.items() if amount > 0.001)
+        ((amount, name) for name, amount in balances.items() if amount > 0)
     )
     transfers = []
     i = 0
@@ -27,13 +32,13 @@ def settle(expenses, members):
     while i < len(debtors) and j < len(creditors):
         owed, debtor = debtors[i]
         due, creditor = creditors[j]
-        paid = round(min(owed, due), 2)
+        paid = min(owed, due)
         rendered = as_money(paid)
         if not isinstance(rendered, str):
             rendered = f"{rendered:.2f}"
         transfers.append({"from": debtor, "to": creditor, "amount": rendered})
-        owed = round(owed - paid, 2)
-        due = round(due - paid, 2)
+        owed -= paid
+        due -= paid
         debtors[i] = (owed, debtor)
         creditors[j] = (due, creditor)
         if owed <= 0:
